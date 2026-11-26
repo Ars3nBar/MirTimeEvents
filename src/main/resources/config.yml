@@ -1,0 +1,26 @@
+vsettings:
+  # Автоматический запуск каждые N минут (если онлайн >= min-players-to-start)
+  auto-interval-minutes: 60
+  min-players-to-start: 2
+  # Время на сбор игроков перед началом боя (в секундах)
+  lobby-wait-seconds: 45
+  # Длительность самого события (в секундах)
+  event-duration-seconds: 300
+  # Название отдельного ивент-мира и основного мира спавна
+  event-world-name: "mirtime_events"
+  spawn-world-name: "world"
+
+# Команды наград, которые выдаются победителям / выжившим участникам в конце ивента
+rewards:
+  zombie:
+    - "eco give %player% 15000"
+    - "give %player% diamond 8"
+  meteor:
+    - "eco give %player% 20000"
+    - "give %player% ancient_debris 2"
+  blood:
+    - "eco give %player% 25000"
+    - "give %player% golden_apple 6"
+  void:
+    - "eco give %player% 20000"
+    - "give %player% emerald 16"
