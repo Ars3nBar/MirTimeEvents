@@ -459,13 +459,19 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
             }
         }
 
-        int[][] pillars = {{10, 10}, {-10, 10}, {10, -10}, {-10, -10}, {18, 0}, {-18, 0}, {0, 18}, {0, -18}};
-        for (int[] c : pillars) {
-            for (int y = 65; y <= 68; y++) eventWorld.getBlockAt(c, y, c).setType(pillarMat, false);
-            eventWorld.getBlockAt(c, 69, c).setType(lightMat, false);
+        List<List<Integer>> pillars = List.of(
+                List.of(10, 10), List.of(-10, 10), List.of(10, -10), List.of(-10, -10),
+                List.of(18, 0), List.of(-18, 0), List.of(0, 18), List.of(0, -18)
+        );
+        for (List<Integer> c : pillars) {
+            int px = c.get(0);
+            int pz = c.get(1);
+            for (int y = 65; y <= 68; y++) eventWorld.getBlockAt(px, y, pz).setType(pillarMat, false);
+            eventWorld.getBlockAt(px, 69, pz).setType(lightMat, false);
         }
         eventWorld.getBlockAt(0, 64, 0).setType(Material.BEACON, false);
     }
+
 
     public void stopEvent(boolean giveRewards) {
         if (eventTickTask != null) { eventTickTask.cancel(); eventTickTask = null; }
