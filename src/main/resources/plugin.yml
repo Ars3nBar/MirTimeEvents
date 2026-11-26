@@ -1,0 +1,14 @@
+name: MirTimeEvents
+version: 1.0.0
+main: ru.mirtime.events.MirTimeEvents
+api-version: '1.21'
+authors: [Mir-Time]
+
+commands:
+  mtevent:
+    description: Ивенты в отдельном измерении Mir-Time
+    aliases: [event, events, ивент]
+
+permissions:
+  mirtime.events.admin:
+    default: op
