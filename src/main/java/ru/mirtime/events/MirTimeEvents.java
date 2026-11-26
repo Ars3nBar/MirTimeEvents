@@ -7,20 +7,29 @@ import org.bukkit.boss.BarColor;
 import org.bukkit.boss.BarStyle;
 import org.bukkit.boss.BossBar;
 import org.bukkit.command.*;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.*;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
-import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.Vector;
 
 import java.util.*;
 import java.util.regex.Matcher;
@@ -28,22 +37,28 @@ import java.util.regex.Pattern;
 
 public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
 
+    private static final String GUI_TITLE = "&#0055ff&l⚡ &#00E5FF&lИвенты Сервера &8| &#00FF66Mir-Time";
+
     public enum EventType {
-        ZOMBIE("zombie", "&#00FF66&l🧟 ЗОМБИ-АПОКАЛИПСИС", "Заражённый город: отбейтесь от 5 волн мутантов!", BarColor.GREEN),
-        METEOR("meteor", "&#FF5500&l☄ МЕТЕОРИТНЫЙ ДОЖДЬ", "Огненный кратер: собирайте небесные ядра и бейте стражей!", BarColor.YELLOW),
-        BLOOD("blood", "&#FF2A55&l🩸 КРОВАВАЯ ЖАТВА", "Алтарь душ: удерживайте центр (PvP включено)!", BarColor.RED),
-        VOID("void", "&#00E5FF&l⚡ КИБЕР-ШТОРМ", "Энерго-реактор: уклоняйтесь от молний и забирайте кристаллы!", BarColor.BLUE);
+        ZOMBIE("zombie", Material.ZOMBIE_HEAD, "&#00FF66&l🧟 ЗОМБИ-АПОКАЛИПСИС", "Заражённый город: отбейтесь от волн мутантов и Босса!", BarColor.GREEN, false),
+        METEOR("meteor", Material.MAGMA_BLOCK, "&#FF5500&l☄ МЕТЕОРИТНЫЙ ДОЖДЬ", "Огненный кратер: ловите небесные сундуки после падения метеоритов!", BarColor.YELLOW, false),
+        BLOOD("blood", Material.CRIMSON_NYLIUM, "&#FF2A55&l🩸 КРОВАВАЯ ЖАТВА", "Алтарь душ: битва за центр арены (PvP включено)!", BarColor.RED, true),
+        VOID("void", Material.BEACON, "&#00E5FF&l⚡ КИБЕР-ШТОРМ", "Энерго-реактор: уклоняйтесь от молний и собирайте кристаллы!", BarColor.BLUE, false);
 
         public final String key;
+        public final Material icon;
         public final String title;
         public final String desc;
         public final BarColor color;
+        public final boolean pvpEnabled;
 
-        EventType(String key, String title, String desc, BarColor color) {
+        EventType(String key, Material icon, String title, String desc, BarColor color, boolean pvpEnabled) {
             this.key = key;
+            this.icon = icon;
             this.title = title;
             this.desc = desc;
             this.color = color;
+            this.pvpEnabled = pvpEnabled;
         }
 
         public static EventType fromKey(String k) {
@@ -54,15 +69,22 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
         }
     }
 
+    public static class EventMenuHolder implements InventoryHolder {
+        private Inventory inv;
+        @Override public Inventory getInventory() { return inv; }
+        public void setInventory(Inventory inv) { this.inv = inv; }
+    }
+
     private World eventWorld;
     private EventType activeType = null;
     private boolean lobbyPhase = false;
     private int timeLeft = 0;
     private int waveNumber = 0;
+    private long nextAutoEventTime = 0;
 
     private BossBar bossBar;
     private BukkitTask eventTickTask;
-    private final Set<UUID> participants = new HashSet<>();
+    private final Map<UUID, Location> savedLocations = new HashMap<>();
     private final Random random = new Random();
 
     @Override
@@ -76,17 +98,24 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
         }
         Bukkit.getPluginManager().registerEvents(this, this);
 
-        long intervalTicks = Math.max(5, getConfig().getLong("settings.auto-interval-minutes", 60)) * 60L * 20L;
+        long intervalMins = Math.max(5, getConfig().getLong("settings.auto-interval-minutes", 60));
+        nextAutoEventTime = System.currentTimeMillis() + intervalMins * 60_000L;
+
         Bukkit.getScheduler().runTaskTimer(this, () -> {
             if (activeType != null) return;
-            int minPlayers = getConfig().getInt("settings.min-players-to-start", 2);
-            if (Bukkit.getOnlinePlayers().size() >= minPlayers) {
-                EventType[] all = EventType.values();
-                startEvent(all[random.nextInt(all.length)]);
-            }
-        }, intervalTicks, intervalTicks);
+            if (System.currentTimeMillis() >= nextAutoEventTime) {
+                long mins = Math.max(5, getConfig().getLong("settings.auto-interval-minutes", 60));
+                nextAutoEventTime = System.currentTimeMillis() + mins * 60_000L;
 
-        getLogger().info("MirTimeEvents v1.0.0 (Отдельный мир + 4 тематических ивента) запущен!");
+                int minPlayers = getConfig().getInt("settings.min-players-to-start", 2);
+                if (Bukkit.getOnlinePlayers().size() >= minPlayers) {
+                    EventType[] all = EventType.values();
+                    startEvent(all[random.nextInt(all.length)]);
+                }
+            }
+        }, 200L, 200L);
+
+        getLogger().info("MirTimeEvents v2.0 (GUI-меню + отдельное измерение + 4 ивента) запущен!");
     }
 
     @Override
@@ -111,7 +140,144 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
             eventWorld.setTime(18000L);
         }
     }
+    public void openEventMenu(Player p) {
+        EventMenuHolder holder = new EventMenuHolder();
+        Inventory inv = Bukkit.createInventory(holder, 45, color(GUI_TITLE));
+        holder.setInventory(inv);
 
+        ItemStack blue = makeItem(Material.BLUE_STAINED_GLASS_PANE, "&#0055ff▪", null, false);
+        ItemStack cyan = makeItem(Material.LIGHT_BLUE_STAINED_GLASS_PANE, "&#00E5FF▫", null, false);
+        ItemStack dark = makeItem(Material.BLACK_STAINED_GLASS_PANE, " ", null, false);
+
+        for (int i = 0; i < 45; i++) inv.setItem(i, dark);
+        for (int s : new int[]{0, 8, 9, 17, 18, 26, 27, 35, 36, 44}) inv.setItem(s, blue);
+        for (int s : new int[]{1, 2, 6, 7, 37, 38, 42, 43}) inv.setItem(s, cyan);
+
+        long minsToAuto = Math.max(1, (nextAutoEventTime - System.currentTimeMillis()) / 60_000L);
+        int minPlayers = getConfig().getInt("settings.min-players-to-start", 2);
+        boolean isAdmin = p.hasPermission("mirtime.events.admin");
+
+        inv.setItem(4, makeItem(Material.NETHER_STAR, "&#0055ff&l⚡ &#00E5FF&lСИСТЕМА ИВЕНТОВ MIR-TIME", List.of(
+                "&7Уникальные события в отдельном измерении",
+                "&7с тематическими аренами и ценным лутом!",
+                "",
+                " &#0055ff● &fАвто-запуск: &eкаждый час &7(от &#00FF66" + minPlayers + " игроков&7)",
+                " &#0055ff● &fДо след. авто-ивента: &#00E5FF" + minsToAuto + " мин.",
+                " &#0055ff● &fИнвентарь при смерти: &#00FF66сохраняется!"
+        ), true));
+
+        if (activeType != null) {
+            String phaseText = lobbyPhase ? "&#00FF66Сбор игроков (" + timeLeft + "с)" : "&#FFD700Идёт сражение (" + timeLeft + "с)";
+            inv.setItem(22, makeItem(Material.EMERALD_BLOCK, "&#00FF66&l▶ ВОЙТИ НА АКТИВНЫЙ ИВЕНТ!", List.of(
+                    "&#0055ff&m                              ",
+                    " &fРежим: " + activeType.title,
+                    " &fСтатус: " + phaseText,
+                    " &fУчастников на арене: &#00E5FF" + getPlayersInArena().size(),
+                    " &fPvP на арене: " + (activeType.pvpEnabled ? "&c&lВКЛЮЧЕНО" : "&#00FF66выключено"),
+                    "&#0055ff&m                              ",
+                    "&#00FF66➥ Нажмите&f, чтобы телепортироваться!"
+            ), true));
+        } else {
+            inv.setItem(22, makeItem(Material.CLOCK, "&#00a6ff&l⏳ ОЖИДАНИЕ СЛЕДУЮЩЕГО ИВЕНТА", List.of(
+                    "&7Сейчас на арене тихо и спокойно.",
+                    "&7Следующий случайный ивент запустится",
+                    "&7автоматически через &#00FF66" + minsToAuto + " мин.",
+                    "",
+                    isAdmin ? "&#00E5FF[Админ] Нажмите на любой режим по бокам для запуска!" : "&7Следите за оповещениями в чате!"
+            ), false));
+        }
+
+        int[] modeSlots = {11, 15, 29, 33};
+        EventType[] types = EventType.values();
+        for (int i = 0; i < types.length; i++) {
+            EventType t = types[i];
+            List<String> lore = new ArrayList<>();
+            lore.add("&#0055ff&m                              ");
+            lore.add("&f" + t.desc);
+            lore.add("");
+            lore.add(" &#0055ff● &fРежим PvP: " + (t.pvpEnabled ? "&cВключено" : "&#00FF66Отключено"));
+            lore.add(" &#0055ff● &fНаграда: &#00FF66Монеты + редкие ресурсы");
+            lore.add("&#0055ff&m                              ");
+            if (isAdmin) {
+                lore.add("&#FFD700[Админ ЛКМ] &fЗапустить этот ивент сейчас!");
+            } else {
+                lore.add("&7Выпадает в случайной ротации каждый час.");
+            }
+            inv.setItem(modeSlots[i], makeItem(t.icon, t.title, lore, activeType == t));
+        }
+
+        if (eventWorld != null && p.getWorld().equals(eventWorld)) {
+            inv.setItem(40, makeItem(Material.OAK_DOOR, "&c&l🚪 Покинуть арену ивента", List.of(
+                    "&7Вернуться обратно на вашу точку",
+                    "&7в основном мире."
+            ), false));
+        } else {
+            inv.setItem(40, makeItem(Material.BARRIER, "&c&l✖ Закрыть меню", null, false));
+        }
+
+        p.openInventory(inv);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onMenuClick(InventoryClickEvent e) {
+        if (!(e.getWhoClicked() instanceof Player p)) return;
+        if (!(e.getView().getTopInventory().getHolder() instanceof EventMenuHolder)) return;
+
+        e.setCancelled(true);
+        int slot = e.getRawSlot();
+        if (slot >= 45) return;
+
+        if (slot == 40) {
+            p.closeInventory();
+            if (eventWorld != null && p.getWorld().equals(eventWorld)) leaveArena(p);
+            return;
+        }
+
+        if (slot == 22 && activeType != null) {
+            p.closeInventory();
+            joinArena(p);
+            return;
+        }
+
+        if (p.hasPermission("mirtime.events.admin")) {
+            EventType chosen = switch (slot) {
+                case 11 -> EventType.ZOMBIE;
+                case 15 -> EventType.METEOR;
+                case 29 -> EventType.BLOOD;
+                case 33 -> EventType.VOID;
+                default -> null;
+            };
+            if (chosen != null) {
+                p.closeInventory();
+                startEvent(chosen);
+            }
+        }
+    }
+
+    public void joinArena(Player p) {
+        if (activeType == null || eventWorld == null) {
+            p.sendMessage(color("&#0055ff&l⚡ &#00E5FF&lИВЕНТЫ &8» &cСейчас нет активного ивента!"));
+            return;
+        }
+        if (!p.getWorld().equals(eventWorld)) {
+            savedLocations.put(p.getUniqueId(), p.getLocation().clone());
+        }
+        p.teleport(new Location(eventWorld, 0.5, 65.5, 2.5));
+        p.playSound(p.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 1f, 1.2f);
+        p.sendMessage(color("&#0055ff&l⚡ &#00E5FF&lИВЕНТ &8» &#00FF66Вы вошли на арену: " + activeType.title));
+    }
+
+    public void leaveArena(Player p) {
+        Location back = savedLocations.remove(p.getUniqueId());
+        if (back == null || back.getWorld() == null) {
+            World spawn = Bukkit.getWorld(getConfig().getString("settings.spawn-world-name", "world"));
+            if (spawn == null && !Bukkit.getWorlds().isEmpty()) spawn = Bukkit.getWorlds().get(0);
+            back = (spawn != null) ? spawn.getSpawnLocation() : p.getLocation();
+        }
+        p.teleport(back);
+        p.playSound(p.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 1f, 0.9f);
+        p.sendMessage(color("&#0055ff&l⚡ &#00E5FF&lИВЕНТ &8» &fВы вернулись в основной мир."));
+    }
     public void startEvent(EventType type) {
         if (activeType != null) stopEvent(false);
         if (eventWorld == null) setupEventWorld();
@@ -119,18 +285,17 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
         activeType = type;
         lobbyPhase = true;
         waveNumber = 0;
-        participants.clear();
         timeLeft = getConfig().getInt("settings.lobby-wait-seconds", 45);
 
         buildThemedArena(type);
 
-        bossBar = Bukkit.createBossBar(color(type.title + " &8| &fСбор игроков: &#00FF66" + timeLeft + "с"), type.color, BarStyle.SEGMENTED_10);
+        bossBar = Bukkit.createBossBar(color(type.title + " &8| &fСбор игроков: &#00FF66" + timeLeft + "с &8(&e/event&8)"), type.color, BarStyle.SEGMENTED_10);
         for (Player p : Bukkit.getOnlinePlayers()) bossBar.addPlayer(p);
 
         Bukkit.broadcastMessage("");
         Bukkit.broadcastMessage(color("&#0055ff&l⚡ &#00E5FF&lИВЕНТ НАЧИНАЕТСЯ &8| " + type.title));
         Bukkit.broadcastMessage(color(" &8▪ &f" + type.desc));
-        Bukkit.broadcastMessage(color(" &8▪ &fВход открыт! Введите &#00FF66&l/event &f(старт через &#00E5FF" + timeLeft + " сек.&f)"));
+        Bukkit.broadcastMessage(color(" &8▪ &fОткрыть меню и войти: &#00FF66&l/event &7(старт через &#00E5FF" + timeLeft + " сек.&7)"));
         Bukkit.broadcastMessage("");
 
         for (Player p : Bukkit.getOnlinePlayers()) {
@@ -139,6 +304,7 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
 
         eventTickTask = Bukkit.getScheduler().runTaskTimer(this, this::tickEvent, 20L, 20L);
     }
+
     private void tickEvent() {
         if (activeType == null) return;
 
@@ -151,9 +317,8 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
             if (bossBar != null) {
                 int maxWait = Math.max(1, getConfig().getInt("settings.lobby-wait-seconds", 45));
                 bossBar.setProgress(Math.max(0.0, Math.min(1.0, (double) timeLeft / maxWait)));
-                bossBar.setTitle(color(activeType.title + " &8| &fДо начала боя: &#00FF66" + timeLeft + "с &8(&e/event&8)"));
+                bossBar.setTitle(color(activeType.title + " &8| &fСбор: &#00FF66" + timeLeft + "с &8(&e/event&8)"));
             }
-
             if (timeLeft <= 0) {
                 lobbyPhase = false;
                 timeLeft = getConfig().getInt("settings.event-duration-seconds", 300);
@@ -167,20 +332,12 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
         if (bossBar != null) {
             int maxDur = Math.max(1, getConfig().getInt("settings.event-duration-seconds", 300));
             bossBar.setProgress(Math.max(0.0, Math.min(1.0, (double) timeLeft / maxDur)));
-            bossBar.setTitle(color(activeType.title + " &8| &fОсталось: &#00E5FF" + timeLeft + "с &8| &fУчастников: &#00FF66" + getPlayersInArena().size()));
+            bossBar.setTitle(color(activeType.title + " &8| &fОсталось: &#00E5FF" + timeLeft + "с &8| &fВ бою: &#00FF66" + getPlayersInArena().size()));
         }
 
-        if (timeLeft % 30 == 0 && timeLeft > 0) {
-            triggerStageAction();
-        }
-
-        if (activeType == EventType.VOID && timeLeft % 10 == 0 && timeLeft > 0) {
-            spawnCyberLightning();
-        }
-
-        if (timeLeft <= 0) {
-            stopEvent(true);
-        }
+        if (timeLeft % 30 == 0 && timeLeft > 0) triggerStageAction();
+        if (activeType == EventType.VOID && timeLeft % 10 == 0 && timeLeft > 0) spawnCyberLightning();
+        if (timeLeft <= 0) stopEvent(true);
     }
 
     private void triggerStageAction() {
@@ -202,24 +359,41 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
                         z.getEquipment().setItemInMainHand(new ItemStack(Material.IRON_SWORD));
                     }
                 }
-                broadcastArena("&#00FF66&l🧟 ВОЛНА #" + waveNumber + "! &fЗаражённые прорвали периметр!");
+                if (waveNumber == 3 || waveNumber == 5) {
+                    Zombie boss = (Zombie) eventWorld.spawnEntity(center.clone().add(0, 1, -6), EntityType.ZOMBIE);
+                    boss.setCustomName(color("&#FF2A55&l☠ БОСС-НЕКРОМАНТ ☠"));
+                    boss.setCustomNameVisible(true);
+                    boss.addPotionEffect(new PotionEffect(PotionEffectType.STRENGTH, 6000, 1));
+                    boss.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 6000, 1));
+                    if (boss.getEquipment() != null) {
+                        boss.getEquipment().setHelmet(new ItemStack(Material.NETHERITE_HELMET));
+                        boss.getEquipment().setChestplate(new ItemStack(Material.NETHERITE_CHESTPLATE));
+                        boss.getEquipment().setItemInMainHand(new ItemStack(Material.NETHERITE_SWORD));
+                    }
+                }
+                broadcastArena("&#00FF66&l🧟 ВОЛНА #" + waveNumber + "! &fЗаражённые атакуют арену!");
             }
             case METEOR -> {
                 for (int i = 0; i < 3; i++) {
-                    Location loc = randomArenaLoc(center, 24);
-                    eventWorld.strikeLightningEffect(loc);
-                    eventWorld.spawnParticle(Particle.EXPLOSION_EMITTER, loc, 2);
-                    eventWorld.playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.5f, 0.8f);
+                    Location target = randomArenaLoc(center, 24);
+                    Location sky = target.clone().add(0, 28, 0);
+                    Fireball fb = (Fireball) eventWorld.spawnEntity(sky, EntityType.FIREBALL);
+                    fb.setDirection(new Vector(0, -1.5, 0));
+                    fb.setYield(0f);
 
-                    Block b = loc.getBlock();
-                    b.setType(Material.CHEST);
-                    if (b.getState() instanceof Chest chest) {
-                        fillEventChest(chest.getBlockInventory(), 1);
-                    }
-                    Blaze blaze = (Blaze) eventWorld.spawnEntity(loc.clone().add(1, 1, 0), EntityType.BLAZE);
-                    blaze.setCustomName(color("&#FF5500&lСтраж Метеорита"));
+                    Bukkit.getScheduler().runTaskLater(this, () -> {
+                        if (activeType != EventType.METEOR) return;
+                        eventWorld.strikeLightningEffect(target);
+                        eventWorld.spawnParticle(Particle.EXPLOSION_EMITTER, target, 2);
+                        eventWorld.playSound(target, Sound.ENTITY_GENERIC_EXPLODE, 1.5f, 0.8f);
+                        Block b = target.getBlock();
+                        b.setType(Material.CHEST);
+                        if (b.getState() instanceof Chest chest) fillEventChest(chest.getBlockInventory(), 1);
+                        Blaze blaze = (Blaze) eventWorld.spawnEntity(target.clone().add(1, 1, 0), EntityType.BLAZE);
+                        blaze.setCustomName(color("&#FF5500&lСтраж Метеорита"));
+                    }, 35L);
                 }
-                broadcastArena("&#FF5500&l☄ УПАЛИ МЕТЕОРИТЫ! &fИщите небесные сундуки на арене!");
+                broadcastArena("&#FF5500&l☄ МЕТЕОРИТЫ ПАДАЮТ С НЕБА! &fСобирайте небесные сундуки!");
             }
             case BLOOD -> {
                 for (int i = 0; i < 5 + waveNumber * 2; i++) {
@@ -228,11 +402,11 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
                     ws.setCustomName(color("&#FF2A55&lПалач Алтаря"));
                 }
                 if (waveNumber % 2 == 0) {
-                    Block b = center.getBlock();
+                    Block b = center.clone().add(0, 1, 0).getBlock();
                     b.setType(Material.CHEST);
                     if (b.getState() instanceof Chest chest) fillEventChest(chest.getBlockInventory(), 2);
                 }
-                broadcastArena("&#FF2A55&l🩸 КРОВАВЫЙ ПРИЛИВ! &fАлтарь в центре наполнился энергией!");
+                broadcastArena("&#FF2A55&l🩸 КРОВАВЫЙ ПРИЛИВ! &fАлтарь в центре наполнился сокровищами!");
             }
             case VOID -> {
                 for (int i = 0; i < 4 + waveNumber; i++) {
@@ -241,11 +415,10 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
                     cr.setPowered(true);
                     cr.setCustomName(color("&#00E5FF&lЭнерго-Крипер"));
                 }
-                broadcastArena("&#00E5FF&l⚡ ПЕРЕГРУЗКА РЕАКТОРА! &fОстерегайтесь молний и энерго-криперов!");
+                broadcastArena("&#00E5FF&l⚡ ПЕРЕГРУЗКА РЕАКТОРА! &fУклоняйтесь от разрядов молний!");
             }
         }
     }
-
     private void spawnCyberLightning() {
         Location center = new Location(eventWorld, 0.5, 65, 0.5);
         for (int i = 0; i < 4; i++) {
@@ -265,70 +438,38 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
 
         Material mainFloor, accentFloor, pillarMat, lightMat;
         switch (type) {
-            case ZOMBIE -> {
-                mainFloor = Material.MOSSY_STONE_BRICKS;
-                accentFloor = Material.CRACKED_STONE_BRICKS;
-                pillarMat = Material.COBBLESTONE_WALL;
-                lightMat = Material.SHROOMLIGHT;
-            }
-            case METEOR -> {
-                mainFloor = Material.BLACKSTONE;
-                accentFloor = Material.MAGMA_BLOCK;
-                pillarMat = Material.OBSIDIAN;
-                lightMat = Material.GLOWSTONE;
-            }
-            case BLOOD -> {
-                mainFloor = Material.NETHER_BRICKS;
-                accentFloor = Material.CRIMSON_NYLIUM;
-                pillarMat = Material.RED_NETHER_BRICKS;
-                lightMat = Material.SEA_LANTERN;
-            }
-            default -> {
-                mainFloor = Material.BLUE_CONCRETE;
-                accentFloor = Material.LIGHT_BLUE_STAINED_GLASS;
-                pillarMat = Material.PRISMARINE_BRICKS;
-                lightMat = Material.SEA_LANTERN;
-            }
+            case ZOMBIE -> { mainFloor = Material.MOSSY_STONE_BRICKS; accentFloor = Material.CRACKED_STONE_BRICKS; pillarMat = Material.COBBLESTONE_WALL; lightMat = Material.SHROOMLIGHT; }
+            case METEOR -> { mainFloor = Material.BLACKSTONE; accentFloor = Material.MAGMA_BLOCK; pillarMat = Material.OBSIDIAN; lightMat = Material.GLOWSTONE; }
+            case BLOOD -> { mainFloor = Material.NETHER_BRICKS; accentFloor = Material.CRIMSON_NYLIUM; pillarMat = Material.RED_NETHER_BRICKS; lightMat = Material.SEA_LANTERN; }
+            default -> { mainFloor = Material.BLUE_CONCRETE; accentFloor = Material.LIGHT_BLUE_STAINED_GLASS; pillarMat = Material.PRISMARINE_BRICKS; lightMat = Material.SEA_LANTERN; }
         }
 
         int radius = 34;
         for (int x = -radius; x <= radius; x++) {
             for (int z = -radius; z <= radius; z++) {
                 double dist = Math.hypot(x, z);
-                for (int y = 64; y <= 72; y++) {
-                    eventWorld.getBlockAt(x, y, z).setType(Material.AIR, false);
-                }
+                for (int y = 64; y <= 72; y++) eventWorld.getBlockAt(x, y, z).setType(Material.AIR, false);
                 if (dist <= radius - 1) {
                     boolean pattern = ((x + z) & 1) == 0 && dist < 12;
                     eventWorld.getBlockAt(x, 64, z).setType(pattern ? accentFloor : mainFloor, false);
                 } else if (dist <= radius) {
                     eventWorld.getBlockAt(x, 64, z).setType(lightMat, false);
-                    for (int y = 65; y <= 70; y++) {
-                        eventWorld.getBlockAt(x, y, z).setType(Material.BARRIER, false);
-                    }
+                    for (int y = 65; y <= 70; y++) eventWorld.getBlockAt(x, y, z).setType(Material.BARRIER, false);
                 }
             }
         }
 
-        // 4 тематические колонны-укрытия вокруг центра
         int[][] pillars = {{10, 10}, {-10, 10}, {10, -10}, {-10, -10}, {18, 0}, {-18, 0}, {0, 18}, {0, -18}};
         for (int[] c : pillars) {
-            for (int y = 65; y <= 68; y++) {
-                eventWorld.getBlockAt(c[0], y, c[1]).setType(pillarMat, false);
-            }
-            eventWorld.getBlockAt(c[0], 69, c[1]).setType(lightMat, false);
+            for (int y = 65; y <= 68; y++) eventWorld.getBlockAt(c, y, c).setType(pillarMat, false);
+            eventWorld.getBlockAt(c, 69, c).setType(lightMat, false);
         }
         eventWorld.getBlockAt(0, 64, 0).setType(Material.BEACON, false);
     }
+
     public void stopEvent(boolean giveRewards) {
-        if (eventTickTask != null) {
-            eventTickTask.cancel();
-            eventTickTask = null;
-        }
-        if (bossBar != null) {
-            bossBar.removeAll();
-            bossBar = null;
-        }
+        if (eventTickTask != null) { eventTickTask.cancel(); eventTickTask = null; }
+        if (bossBar != null) { bossBar.removeAll(); bossBar = null; }
         if (activeType == null) return;
 
         EventType finishedType = activeType;
@@ -339,27 +480,20 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
         if (giveRewards && !survivors.isEmpty()) {
             List<String> cmds = getConfig().getStringList("rewards." + finishedType.key);
             for (Player p : survivors) {
-                for (String cmd : cmds) {
-                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd.replace("%player%", p.getName()));
-                }
+                for (String cmd : cmds) Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd.replace("%player%", p.getName()));
                 p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
-                p.sendMessage(color("&#0055ff&l⚡ &#00E5FF&lИВЕНТ ЗАВЕРШЁН &8» &#00FF66Вы выжили и получили награду за участие!"));
+                p.sendMessage(color("&#0055ff&l⚡ &#00E5FF&lИВЕНТ ЗАВЕРШЁН &8» &#00FF66Вы выжили и получили награду!"));
             }
             Bukkit.broadcastMessage(color("&#0055ff&l⚡ &#00E5FF&lИВЕНТ &8» " + finishedType.title + " &fзавершился! Выживших героев: &#00FF66" + survivors.size()));
         }
 
-        World spawnWorld = Bukkit.getWorld(getConfig().getString("settings.spawn-world-name", "world"));
-        if (spawnWorld == null && !Bukkit.getWorlds().isEmpty()) spawnWorld = Bukkit.getWorlds().get(0);
-
-        if (eventWorld != null && spawnWorld != null) {
-            for (Player p : new ArrayList<>(eventWorld.getPlayers())) {
-                p.teleport(spawnWorld.getSpawnLocation());
-            }
+        if (eventWorld != null) {
+            for (Player p : new ArrayList<>(eventWorld.getPlayers())) leaveArena(p);
             for (Entity ent : eventWorld.getEntities()) {
                 if (!(ent instanceof Player)) ent.remove();
             }
         }
-        participants.clear();
+        savedLocations.clear();
     }
 
     private void fillEventChest(Inventory inv, int tier) {
@@ -370,14 +504,11 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
                 new ItemStack(Material.EXPERIENCE_BOTTLE, 8 * tier),
                 new ItemStack(Material.NETHERITE_SCRAP, tier)
         };
-        for (int i = 0; i < 3; i++) {
-            inv.setItem(random.nextInt(inv.getSize()), loot[random.nextInt(loot.length)]);
-        }
+        for (int i = 0; i < 3; i++) inv.setItem(random.nextInt(inv.getSize()), loot[random.nextInt(loot.length)]);
     }
 
     private List<Player> getPlayersInArena() {
-        if (eventWorld == null) return Collections.emptyList();
-        return new ArrayList<>(eventWorld.getPlayers());
+        return (eventWorld == null) ? Collections.emptyList() : new ArrayList<>(eventWorld.getPlayers());
     }
 
     private Location randomArenaLoc(Location center, int radius) {
@@ -395,35 +526,46 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
             p.playSound(p.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1f, 1.3f);
         }
     }
+    @EventHandler
+    public void onPvP(EntityDamageByEntityEvent e) {
+        if (eventWorld != null && e.getEntity().getWorld().equals(eventWorld)) {
+            if (e.getEntity() instanceof Player && e.getDamager() instanceof Player) {
+                if (activeType == null || lobbyPhase || !activeType.pvpEnabled) e.setCancelled(true);
+            }
+        }
+    }
+
+    @EventHandler
+    public void onExplode(EntityExplodeEvent e) {
+        if (eventWorld != null && e.getLocation().getWorld().equals(eventWorld)) e.blockList().clear();
+    }
 
     @EventHandler
     public void onBreak(BlockBreakEvent e) {
-        if (eventWorld != null && e.getBlock().getWorld().equals(eventWorld) && !e.getPlayer().isOp()) {
-            e.setCancelled(true);
-        }
+        if (eventWorld != null && e.getBlock().getWorld().equals(eventWorld) && !e.getPlayer().isOp()) e.setCancelled(true);
     }
 
     @EventHandler
     public void onPlace(BlockPlaceEvent e) {
-        if (eventWorld != null && e.getBlock().getWorld().equals(eventWorld) && !e.getPlayer().isOp()) {
-            e.setCancelled(true);
-        }
+        if (eventWorld != null && e.getBlock().getWorld().equals(eventWorld) && !e.getPlayer().isOp()) e.setCancelled(true);
     }
 
     @EventHandler
-    public void onDeath(PlayerDeathEvent e) {
-        if (eventWorld != null && e.getEntity().getWorld().equals(eventWorld)) {
-            World spawn = Bukkit.getWorld(getConfig().getString("settings.spawn-world-name", "world"));
-            if (spawn != null) e.setRespawnLocation(spawn.getSpawnLocation());
+    public void onRespawn(PlayerRespawnEvent e) {
+        if (eventWorld != null && e.getPlayer().getWorld().equals(eventWorld)) {
+            Location back = savedLocations.remove(e.getPlayer().getUniqueId());
+            if (back != null && back.getWorld() != null) {
+                e.setRespawnLocation(back);
+            } else {
+                World spawn = Bukkit.getWorld(getConfig().getString("settings.spawn-world-name", "world"));
+                if (spawn != null) e.setRespawnLocation(spawn.getSpawnLocation());
+            }
         }
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
-        if (eventWorld != null && e.getPlayer().getWorld().equals(eventWorld)) {
-            World spawn = Bukkit.getWorld(getConfig().getString("settings.spawn-world-name", "world"));
-            if (spawn != null) e.getPlayer().teleport(spawn.getSpawnLocation());
-        }
+        if (eventWorld != null && e.getPlayer().getWorld().equals(eventWorld)) leaveArena(e.getPlayer());
     }
 
     @EventHandler
@@ -439,6 +581,8 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
         List<String> list = Arrays.asList(args);
         if (!list.isEmpty()) {
             String sub = list.get(0).toLowerCase();
+            if (sub.equals("join") && sender instanceof Player p) { joinArena(p); return true; }
+            if (sub.equals("leave") && sender instanceof Player p) { leaveArena(p); return true; }
             if (sub.equals("start") && sender.hasPermission("mirtime.events.admin")) {
                 EventType type = (list.size() >= 2) ? EventType.fromKey(list.get(1)) : EventType.ZOMBIE;
                 if (type == null) {
@@ -459,34 +603,39 @@ public class MirTimeEvents extends JavaPlugin implements CommandExecutor, TabCom
                 return true;
             }
         }
-
-        if (!(sender instanceof Player p)) return true;
-
-        if (activeType == null) {
-            p.sendMessage(color("&#0055ff&l⚡ &#00E5FF&lИВЕНТЫ &8» &fСейчас нет активного ивента! Авто-запуск каждый час (от 2 игроков онлайн)."));
-            return true;
-        }
-
-        if (eventWorld != null) {
-            p.teleport(new Location(eventWorld, 0.5, 65.5, 0.5));
-            participants.add(p.getUniqueId());
-            p.playSound(p.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 1f, 1.2f);
-            p.sendMessage(color("&#0055ff&l⚡ &#00E5FF&lИВЕНТ &8» &#00FF66Вы телепортированы на арену: " + activeType.title));
-        }
+        if (sender instanceof Player p) openEventMenu(p);
         return true;
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
-        if (args.length == 1) {
+        List<String> list = Arrays.asList(args);
+        if (list.size() == 1) {
             return sender.hasPermission("mirtime.events.admin")
-                    ? List.of("join", "start", "stop", "reload")
-                    : List.of("join");
+                    ? List.of("join", "leave", "start", "stop", "reload")
+                    : List.of("join", "leave");
         }
-        if (args.length == 2 && args[0].equalsIgnoreCase("start") && sender.hasPermission("mirtime.events.admin")) {
+        if (list.size() == 2 && list.get(0).equalsIgnoreCase("start") && sender.hasPermission("mirtime.events.admin")) {
             return List.of("zombie", "meteor", "blood", "void");
         }
         return Collections.emptyList();
+    }
+
+    private ItemStack makeItem(Material mat, String name, List<String> lore, boolean glow) {
+        ItemStack is = new ItemStack(mat);
+        ItemMeta m = is.getItemMeta();
+        if (m != null) {
+            m.setDisplayName(color(name));
+            if (lore != null) {
+                List<String> l = new ArrayList<>();
+                for (String s : lore) l.add(color(s));
+                m.setLore(l);
+            }
+            if (glow) m.addEnchant(Enchantment.UNBREAKING, 1, true);
+            m.addItemFlags(ItemFlag.HIDE_ATTRIBUTES, ItemFlag.HIDE_ENCHANTS);
+            is.setItemMeta(m);
+        }
+        return is;
     }
 
     public static String color(String text) {
